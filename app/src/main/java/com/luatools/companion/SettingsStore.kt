@@ -2,7 +2,6 @@ package com.luatools.companion
 
 import android.content.Context
 import android.net.Uri
-import com.luatools.companion.bridge.CompanionBridgeProvider
 
 enum class TargetPlatform(
     val id: String,
@@ -10,10 +9,10 @@ enum class TargetPlatform(
     val subtitle: String,
     val supported: Boolean
 ) {
-    BANNERHUB("bannerhub", "BannerHub", "GameHub 5.3.5 ReVanced (Bridge + SAF Fallback)", true),
-    BANNERHUB_V6("bannerhub_v6", "BannerHub v6", "GameHub 6.3.1 ReVanced (SteamCDN + CloudRedirect)", true),
+    WINNATIVE("winnative", "GameNative", "JavaSteam Bridge + CloudRedirect v4", true),
+    BANNERHUB("bannerhub", "BannerHub", "Coming soon", false),
+    DROIDDECK("droiddeck", "DroidDeck", "Coming soon", false),
     GAMEHUB("gamehub", "GameHub", "Coming soon", false),
-    WINNATIVE("winnative", "GameNative", "JavaSteam Bridge + CloudRedirect", true),
     WINLATOR("winlator", "Winlator", "Coming soon", false)
 }
 
@@ -22,22 +21,19 @@ enum class TargetPlatform(
  * into a single configuration surface, with per-emulator SAF persistence.
  */
 class SettingsStore(context: Context) {
-    private val prefs = context.getSharedPreferences(CompanionBridgeProvider.PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("companion_bridge_prefs", Context.MODE_PRIVATE)
 
     var onboardingDone: Boolean
         get() = prefs.getBoolean("onboarding_done", false)
         set(v) = prefs.edit().putBoolean("onboarding_done", v).apply()
 
     var selectedPlatform: TargetPlatform
-        get() {
-            val id = prefs.getString("selected_platform", TargetPlatform.BANNERHUB.id)
-            return TargetPlatform.entries.firstOrNull { it.id == id } ?: TargetPlatform.BANNERHUB
-        }
-        set(v) = prefs.edit().putString("selected_platform", v.id).apply()
+        get() = TargetPlatform.WINNATIVE
+        set(v) = prefs.edit().putString("selected_platform", TargetPlatform.WINNATIVE.id).apply()
 
     var selectedPackageName: String?
-        get() = prefs.getString("selected_package_name", null)
-        set(v) = prefs.edit().putString("selected_package_name", v).apply()
+        get() = "app.gamenative"
+        set(v) = prefs.edit().putString("selected_package_name", "app.gamenative").apply()
 
     fun getSafUri(appKey: String): Uri? =
         prefs.getString("saf_uri_$appKey", null)?.let { Uri.parse(it) }
@@ -62,12 +58,12 @@ class SettingsStore(context: Context) {
 
     // ── CloudRedirect Options ──────────────────────────────────────────
     var cloudProvider: String
-        get() = prefs.getString(CompanionBridgeProvider.KEY_PROVIDER, "gdrive") ?: "gdrive"
-        set(v) = prefs.edit().putString(CompanionBridgeProvider.KEY_PROVIDER, v).apply()
+        get() = prefs.getString("active_provider", "gdrive") ?: "gdrive"
+        set(v) = prefs.edit().putString("active_provider", v).apply()
 
     var cloudAccountId: String
-        get() = prefs.getString(CompanionBridgeProvider.KEY_ACCOUNT_ID, "0") ?: "0"
-        set(v) = prefs.edit().putString(CompanionBridgeProvider.KEY_ACCOUNT_ID, v).apply()
+        get() = prefs.getString("active_account_id", "0") ?: "0"
+        set(v) = prefs.edit().putString("active_account_id", v).apply()
 
     var autoSyncOnLaunch: Boolean
         get() = prefs.getBoolean("cr_auto_sync", true)

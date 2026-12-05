@@ -38,19 +38,7 @@ data class SafValidationResult(
 object TargetAppBridge {
 
     private val bannerHubPackages = listOf(
-        "banner.hub.v6",
-        "banner.hub",
-        "gamehub.lite",
-        "app.gamenative",
-        "app.pluvia",
-        "com.winlator",
-        "com.tencent.ig",
-        "com.antutu.ABenchMark",
-        "com.antutu.benchmark.full",
-        "com.tencent.tmgp.cf",
-        "com.ludashi.aibench",
-        "com.miHoYo.GenshinImpact",
-        "com.xiaoji.egggame"
+        "app.gamenative"
     )
 
     fun probeAllBannerHub(context: Context): List<TargetAppStatus> {
@@ -67,7 +55,7 @@ object TargetAppBridge {
     ): TargetAppStatus {
         val all = probeAllBannerHub(context)
         if (all.isEmpty()) {
-            val plat = preferredPlatform ?: TargetPlatform.BANNERHUB
+            val plat = TargetPlatform.WINNATIVE
             return TargetAppStatus(
                 appName = plat.displayName,
                 packageName = null,
@@ -106,7 +94,6 @@ object TargetAppBridge {
     private fun inferFallbackPlatform(context: Context, pkg: String): TargetPlatform = when {
         pkg == "app.gamenative" -> TargetPlatform.WINNATIVE
         pkg == "com.winlator" -> TargetPlatform.WINLATOR
-        isBannerHubV6Package(context, pkg) -> TargetPlatform.BANNERHUB_V6
         else -> TargetPlatform.BANNERHUB
     }
 
@@ -119,10 +106,8 @@ object TargetAppBridge {
                 val mtAuth = res.getString("mt_authority")
                 val platformId = res.getString("platform_id", "").orEmpty()
                 val platform = when {
-                    platformId == "bannerhub_v6" -> TargetPlatform.BANNERHUB_V6
                     platformId == "gamenative" || pkg == "app.gamenative" -> TargetPlatform.WINNATIVE
                     platformId == "winlator" || pkg == "com.winlator" -> TargetPlatform.WINLATOR
-                    isBannerHubV6Package(context, pkg) -> TargetPlatform.BANNERHUB_V6
                     else -> TargetPlatform.BANNERHUB
                 }
                 val defaultName = platform.displayName

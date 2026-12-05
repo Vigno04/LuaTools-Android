@@ -13,13 +13,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.Coil
 import coil.ImageLoader
@@ -54,8 +58,6 @@ import com.luatools.companion.bridge.SafValidationResult
 import com.luatools.companion.luatools.SteamEmuDownloader
 import com.luatools.companion.bridge.TargetAppBridge
 import com.luatools.companion.bridge.TargetAppStatus
-import com.luatools.companion.cloud.CloudRedirectOAuthService
-import com.luatools.companion.cloud.CloudRedirectService
 import com.luatools.companion.luatools.AuthService
 import com.luatools.companion.luatools.DenuvoFix
 import com.luatools.companion.luatools.DenuvoGameListing
@@ -75,9 +77,82 @@ private enum class AppStage {
     MAIN_GUI
 }
 
+private val LuaDarkColors = darkColorScheme(
+    primary = Color(0xFF7AA2FF),
+    onPrimary = Color(0xFF001A44),
+    primaryContainer = Color(0xFF1E3A6E),
+    onPrimaryContainer = Color(0xFFD9E5FF),
+    secondary = Color(0xFF5EDBD0),
+    onSecondary = Color(0xFF00201D),
+    secondaryContainer = Color(0xFF173B38),
+    onSecondaryContainer = Color(0xFFB9F2EC),
+    tertiary = Color(0xFFFFB86B),
+    error = Color(0xFFFF8A80),
+    background = Color(0xFF0B0F16),
+    onBackground = Color(0xFFE8EDF5),
+    surface = Color(0xFF0B0F16),
+    onSurface = Color(0xFFE8EDF5),
+    surfaceVariant = Color(0xFF1B2230),
+    onSurfaceVariant = Color(0xFF9BA8BC),
+    surfaceContainerLowest = Color(0xFF080B11),
+    surfaceContainerLow = Color(0xFF111722),
+    surfaceContainer = Color(0xFF151C28),
+    surfaceContainerHigh = Color(0xFF1B2332),
+    surfaceContainerHighest = Color(0xFF222B3C),
+    outline = Color(0xFF3A455A),
+    outlineVariant = Color(0xFF252F40)
+)
+
+private val LuaShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
+
+@Composable
+fun StatusPill(text: String, accent: Color) {
+    Surface(
+        color = accent.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Cloud sync runs while a game is in the foreground; battery optimization cuts our network then.
+        try {
+            val pm = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            val prefs = getSharedPreferences("companion_bridge_prefs", MODE_PRIVATE)
+            if (!pm.isIgnoringBatteryOptimizations(packageName) && !prefs.getBoolean("asked_battery_opt", false)) {
+                prefs.edit().putBoolean("asked_battery_opt", true).apply()
+                startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
+        val initialTab = intent?.getIntExtra("open_tab", -1) ?: -1
         Coil.setImageLoader(
             ImageLoader.Builder(this)
                 .memoryCache {
@@ -97,23 +172,75 @@ class MainActivity : ComponentActivity() {
                 .build()
         )
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                LuaToolsAndroidRoot()
+            MaterialTheme(colorScheme = LuaDarkColors, shapes = LuaShapes) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    LuaToolsAndroidRoot(initialTab = initialTab)
+                }
             }
         }
     }
 }
 
 @Composable
-fun LuaToolsAndroidRoot() {
+fun StatusBanner(
+    message: String,
+    isError: Boolean = false,
+    onDismiss: (() -> Unit)? = null
+) {
+    val bgColor = if (isError) Color(0xFF3E1C1C) else Color(0xFF163327)
+    val accent = if (isError) Color(0xFFFF8A80) else Color(0xFF69F0AE)
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(containerColor = bgColor),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (isError) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFF1F5F9),
+                modifier = Modifier.weight(1f)
+            )
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss",
+                        tint = Color(0xFF94A3B8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LuaToolsAndroidRoot(initialTab: Int = -1) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context) }
     val authService = remember { AuthService(context) }
     val apiClient = remember { LuaToolsApiClient(authService) }
     val hubcapService = remember { HubcapService() }
     val luaInstaller = remember { LuaInstaller(context, settings) }
-    val cloudService = remember { CloudRedirectService(context) }
-    val cloudOAuth = remember { CloudRedirectOAuthService(context) }
 
     var stage by remember {
         mutableStateOf(if (settings.onboardingDone) AppStage.MAIN_GUI else AppStage.PLATFORM_SELECT)
@@ -200,13 +327,12 @@ fun LuaToolsAndroidRoot() {
         )
 
         AppStage.MAIN_GUI -> MainLuaToolsGui(
+            initialTab = initialTab,
             settings = settings,
             authService = authService,
             apiClient = apiClient,
             hubcapService = hubcapService,
             luaInstaller = luaInstaller,
-            cloudService = cloudService,
-            cloudOAuth = cloudOAuth,
             targetStatus = targetStatus,
             installedApps = installedBannerHubs,
             safUri = safTreeUri,
@@ -217,7 +343,6 @@ fun LuaToolsAndroidRoot() {
                 val plat = matched?.platform ?: when (pkg) {
                     "app.gamenative" -> TargetPlatform.WINNATIVE
                     "com.winlator" -> TargetPlatform.WINLATOR
-                    "banner.hub.v6" -> TargetPlatform.BANNERHUB_V6
                     else -> TargetPlatform.BANNERHUB
                 }
                 selectedPlatform = plat
@@ -561,13 +686,12 @@ fun PermissionsSetupScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainLuaToolsGui(
+    initialTab: Int = -1,
     settings: SettingsStore,
     authService: AuthService,
     apiClient: LuaToolsApiClient,
     hubcapService: HubcapService,
     luaInstaller: LuaInstaller,
-    cloudService: CloudRedirectService,
-    cloudOAuth: CloudRedirectOAuthService,
     targetStatus: TargetAppStatus,
     installedApps: List<TargetAppStatus>,
     safUri: Uri?,
@@ -578,51 +702,87 @@ fun MainLuaToolsGui(
     onClearSaf: () -> Unit,
     onOpenSetup: () -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    var selectedTab by remember {
+        mutableIntStateOf(if (initialTab in 0..3) initialTab else 0)
+    }
+
+    val navItems = listOf(
+        Triple("Home", Icons.Default.Home, 0),
+        Triple("Add", Icons.Default.AddCircle, 1),
+        Triple("Fixes", Icons.Default.Build, 2),
+        Triple("Options", Icons.Default.Settings, 3)
+    )
+    val connected = targetStatus.mode == ConnectionMode.FULLY_CONNECTED
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("LuaTools Android") },
-                actions = {
-                    IconButton(onClick = onRefreshBridge) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Re-check Bridge")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "LuaTools",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (connected) Color(0xFF4ADE80)
+                                    else if (targetStatus.packageName != null) Color(0xFFFBBF24)
+                                    else Color(0xFF64748B)
+                                )
+                        )
+                        val sub = targetStatus.packageName?.let {
+                            val modeLabel = if (connected) "Bridge v${targetStatus.bridgeVersion}" else "Fallback"
+                            "${targetStatus.appName} \u2022 $modeLabel"
+                        } ?: "No target app detected"
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-            )
+                FilledTonalIconButton(onClick = onRefreshBridge) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Re-check Bridge")
+                }
+            }
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                    label = { Text("Home") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.AddCircle, contentDescription = "Add") },
-                    label = { Text("Add") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Build, contentDescription = "Fixes") },
-                    label = { Text("Fixes") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.CloudSync, contentDescription = "Cloud") },
-                    label = { Text("Cloud") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "Options") },
-                    label = { Text("Options") }
-                )
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 0.dp
+            ) {
+                navItems.forEach { (label, icon, idx) ->
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                        colors = NavigationBarItemDefaults.colors(
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
             }
         }
     ) { padding ->
@@ -631,6 +791,7 @@ fun MainLuaToolsGui(
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 16.dp)
+                .padding(top = 4.dp)
         ) {
             when (selectedTab) {
                 0 -> HomeTab(
@@ -658,12 +819,7 @@ fun MainLuaToolsGui(
                     apiClient = apiClient,
                     luaInstaller = luaInstaller
                 )
-                3 -> CloudRedirectTab(
-                    settings = settings,
-                    cloudService = cloudService,
-                    cloudOAuth = cloudOAuth
-                )
-                4 -> MergedOptionsTab(
+                3 -> MergedOptionsTab(
                     settings = settings,
                     authService = authService,
                     targetStatus = targetStatus,
@@ -796,9 +952,27 @@ fun HomeTab(
         refreshAppGames()
     }
 
-    // Only show games that are installed in the currently selected app (or any connected app when synced)
+    // Show all games installed in LuaTools or reported by the connected app bridge
     val visibleGames = remember(allCachedGames, appInstalledIds) {
-        allCachedGames.filter { appInstalledIds.contains(it.appId) }
+        if (appInstalledIds.isEmpty()) {
+            allCachedGames
+        } else {
+            val byId = allCachedGames.associateBy { it.appId }
+            val merged = allCachedGames.toMutableList()
+            for (id in appInstalledIds) {
+                if (!byId.containsKey(id)) {
+                    merged.add(
+                        InstalledLuaGame(
+                            appId = id,
+                            name = "AppID $id",
+                            cachedManifests = 0,
+                            expectedWindowsManifests = 0
+                        )
+                    )
+                }
+            }
+            merged
+        }
     }
 
     Column(
@@ -860,11 +1034,11 @@ fun HomeTab(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "${targetStatus.appName} Games (${visibleGames.size})",
+                    "Games (${visibleGames.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                if (targetStatus.platform == TargetPlatform.BANNERHUB_V6 &&
+                if (false &&
                     targetStatus.mode == ConnectionMode.FULLY_CONNECTED &&
                     targetStatus.packageName != null
                 ) {
@@ -961,7 +1135,12 @@ fun HomeTab(
                     }
                 }
                 if (libraryMsg != null) {
-                    Text(libraryMsg!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    StatusBanner(
+                        message = libraryMsg!!,
+                        isError = libraryMsg!!.contains("error", ignoreCase = true) ||
+                            libraryMsg!!.contains("failed", ignoreCase = true),
+                        onDismiss = { libraryMsg = null }
+                    )
                 }
                 if (visibleGames.isEmpty()) {
                     Text(
@@ -970,35 +1149,41 @@ fun HomeTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    visibleGames.forEach { game ->
+                    visibleGames.forEachIndexed { idx, game ->
+                        if (idx > 0) Spacer(Modifier.height(2.dp))
                         val id = game.appId
                         val upd = updateStatusByApp[id]
                         val needsUpdate = upd?.hasUpdate == true ||
                             (game.expectedWindowsManifests > 0 && game.cachedManifests < game.expectedWindowsManifests)
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 AsyncImage(
                                     model = "https://shared.steamstatic.com/store_item_assets/steam/apps/$id/header.jpg",
                                     contentDescription = game.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .width(72.dp)
-                                        .height(34.dp)
+                                        .width(96.dp)
+                                        .height(45.dp)
                                         .clip(MaterialTheme.shapes.small)
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         game.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = buildString {
@@ -1015,7 +1200,8 @@ fun HomeTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (targetStatus.mode == ConnectionMode.FULLY_CONNECTED && targetStatus.packageName != null) {
-                                    OutlinedButton(
+                                    FilledTonalButton(
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                                         enabled = pushingAppId != id && updatingAppId != id && !rePushAllBusy,
                                         onClick = {
                                             scope.launch {
@@ -1051,6 +1237,7 @@ fun HomeTab(
                                 }
                                 if (needsUpdate) {
                                     Button(
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                                         enabled = updatingAppId != id && pushingAppId != id,
                                         onClick = {
                                             scope.launch {
@@ -1098,7 +1285,7 @@ fun HomeTab(
                                     luaInstaller.removeInstalledLua(id)
                                     refreshAppGames()
                                 }) {
-                                    Text("Remove")
+                                    Text("Remove", color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -1154,7 +1341,10 @@ fun HomeTab(
                         Text("Push Cached Games (${unpushedCached.size})")
                     }
                 }
-                Button(onClick = onGoToAdd) {
+                Button(
+                    onClick = onGoToAdd,
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Add Game from LuaTools")
@@ -1340,7 +1530,7 @@ fun AddGamesTab(
                         statusMsg = "Install error: ${res.error}"
                     } else {
                         statusIsError = false
-                        statusMsg = "Added ${item.name} (${item.appId}) via Hubcap: lua=${res.luaInstalled}, manifests=${res.manifestCount}"
+                        statusMsg = "${item.name} added & ready (${res.manifestCount} depot(s))"
                     }
                 },
                 onFailure = {
@@ -1379,18 +1569,11 @@ fun AddGamesTab(
 
         if (statusMsg != null) {
             Spacer(Modifier.height(8.dp))
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (statusIsError) Color(0xFF4A1E1E) else Color(0xFF1B3B2B)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = statusMsg!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
+            StatusBanner(
+                message = statusMsg!!,
+                isError = statusIsError,
+                onDismiss = { statusMsg = null }
+            )
         }
 
         Spacer(Modifier.height(10.dp))
@@ -1817,414 +2000,7 @@ fun FixesTab(
     }
 }
 
-private data class DetectedCloudGame(
-    val accountId: String,
-    val appId: String
-)
-
-private data class CloudProviderOption(
-    val id: String,
-    val label: String,
-    val usesOAuth: Boolean
-)
-
-private val cloudProviderOptions = listOf(
-    CloudProviderOption("gdrive", "Google Drive", true),
-    CloudProviderOption("onedrive", "OneDrive", true),
-    CloudProviderOption("r2", "Cloudflare R2", false),
-    CloudProviderOption("s3", "Amazon S3", false),
-    CloudProviderOption("webdav", "WebDAV", false),
-    CloudProviderOption("folder", "Local Folder", false)
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CloudRedirectTab(
-    settings: SettingsStore,
-    cloudService: CloudRedirectService,
-    cloudOAuth: CloudRedirectOAuthService
-) {
-    val scope = rememberCoroutineScope()
-    var selectedProviderId by remember { mutableStateOf(settings.cloudProvider) }
-    var dropdownExpanded by remember { mutableStateOf(false) }
-    var authenticated by remember { mutableStateOf(false) }
-    var scanning by remember { mutableStateOf(false) }
-    var oauthBusy by remember { mutableStateOf(false) }
-    var detectedGameCount by remember { mutableStateOf(0) }
-    var detectedGames by remember { mutableStateOf<List<DetectedCloudGame>>(emptyList()) }
-    var showDetails by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf("") }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var manualAppId by remember { mutableStateOf("") }
-    var manualCloudRoot by remember { mutableStateOf("") }
-    var autoSync by remember { mutableStateOf(settings.autoSyncOnLaunch) }
-    var cloudAccountId by remember { mutableStateOf(settings.cloudAccountId) }
-    val nativeVer = remember(cloudService.isNativeAvailable) { cloudService.getNativeVersion() }
-
-    val selectedOption = cloudProviderOptions.firstOrNull { it.id == selectedProviderId }
-        ?: cloudProviderOptions.first()
-
-    suspend fun refreshCloudState(
-        providerId: String = selectedProviderId,
-        forceRescan: Boolean = false,
-        loadDetails: Boolean = false
-    ) {
-        val status = withContext(Dispatchers.IO) { cloudService.authStatus(providerId) }
-        authenticated = status.optBoolean("authenticated", false)
-        if (!authenticated) {
-            detectedGameCount = 0
-            detectedGames = emptyList()
-            showDetails = false
-            statusMsg = "Not connected to ${selectedOption.label}."
-            return
-        }
-
-        // Use cached scan unless forceRescan is requested or no cache exists yet
-        if (!forceRescan && settings.hasCachedCloudScan(providerId)) {
-            val cached = settings.getCachedCloudGames(providerId)
-                .map { DetectedCloudGame(accountId = it.first, appId = it.second) }
-            detectedGameCount = cached.size
-            if (loadDetails) {
-                detectedGames = cached
-                showDetails = true
-            }
-            statusMsg = "Connected to ${selectedOption.label}. ${cached.size} game(s) in cloud (cached)."
-            return
-        }
-
-        scanning = true
-        val scan = withContext(Dispatchers.IO) { cloudService.discoverCloudGames(providerId) }
-        if (scan.optBoolean("success", false)) {
-            val arr = scan.optJSONArray("games")
-            val found = buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val g = arr.getJSONObject(i)
-                        add(
-                            DetectedCloudGame(
-                                accountId = g.optString("account_id"),
-                                appId = g.optString("app_id")
-                            )
-                        )
-                    }
-                }
-            }
-            settings.setCachedCloudGames(providerId, found.map { it.accountId to it.appId })
-            detectedGameCount = found.size
-            if (found.isNotEmpty() && settings.cloudAccountId == "0") {
-                settings.cloudAccountId = found.first().accountId
-                cloudAccountId = settings.cloudAccountId
-            }
-            if (loadDetails) {
-                detectedGames = found
-                showDetails = true
-            }
-            statusMsg = if (found.isEmpty()) {
-                "Connected to ${selectedOption.label}. No existing cloud games found yet."
-            } else {
-                "Connected to ${selectedOption.label}. ${found.size} game(s) in cloud."
-            }
-        } else {
-            detectedGameCount = 0
-            detectedGames = emptyList()
-            statusMsg = scan.optString("error", "Failed to scan cloud games")
-        }
-        scanning = false
-    }
-
-    LaunchedEffect(selectedProviderId) {
-        showDetails = false
-        detectedGames = emptyList()
-        refreshCloudState(selectedProviderId, forceRescan = false, loadDetails = false)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Cloud Storage Provider",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                ExposedDropdownMenuBox(
-                    expanded = dropdownExpanded,
-                    onExpandedChange = { dropdownExpanded = !dropdownExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = selectedOption.label,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Storage Type") },
-                        trailingIcon = {
-                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded)
-                        },
-                        modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = dropdownExpanded,
-                        onDismissRequest = { dropdownExpanded = false }
-                    ) {
-                        cloudProviderOptions.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    selectedProviderId = option.id
-                                    settings.cloudProvider = option.id
-                                    dropdownExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = if (authenticated) "Status: Connected" else "Status: Not connected",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (authenticated) Color(0xFF81C784) else Color(0xFFFFB74D)
-                        )
-                        if (authenticated) {
-                            Text(
-                                text = "Cloud Games: $detectedGameCount",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    if (authenticated) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (!showDetails && detectedGameCount > 0) {
-                                OutlinedButton(
-                                    enabled = !scanning,
-                                    onClick = {
-                                        scope.launch {
-                                            refreshCloudState(selectedProviderId, forceRescan = false, loadDetails = true)
-                                        }
-                                    }
-                                ) {
-                                    Text("Show Details")
-                                }
-                            }
-                            OutlinedButton(
-                                enabled = !scanning,
-                                onClick = {
-                                    scope.launch {
-                                        refreshCloudState(selectedProviderId, forceRescan = true, loadDetails = true)
-                                    }
-                                }
-                            ) {
-                                Text("Rescan")
-                            }
-                        }
-                    }
-                }
-
-                if (selectedOption.usesOAuth) {
-                    Button(
-                        enabled = !oauthBusy,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                oauthBusy = true
-                                val res = cloudOAuth.authorizeAsync(selectedOption.id)
-                                statusMsg = res.fold(
-                                    onSuccess = { it },
-                                    onFailure = { "${selectedOption.label} login error: ${it.message}" }
-                                )
-                                if (res.isSuccess) refreshCloudState(selectedOption.id)
-                                oauthBusy = false
-                            }
-                        }
-                    ) {
-                        Text(
-                            if (authenticated) "Reconnect ${selectedOption.label}"
-                            else "Sign in with ${selectedOption.label}"
-                        )
-                    }
-                } else {
-                    Text(
-                        "Configure ${selectedOption.label} credentials in CloudRedirect/config.json, then tap Check & Scan.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        enabled = !scanning,
-                        onClick = { scope.launch { refreshCloudState(selectedOption.id, loadDetails = true) } }
-                    ) {
-                        Text("Check & Scan ${selectedOption.label}")
-                    }
-                }
-            }
-        }
-
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Cloud Sync Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (nativeVer != null) "Native Core: v$nativeVer (loaded)" else "Native Core: not loaded",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Auto-Sync on Launch / Exit")
-                        Text(
-                            "Runs automatically on game launch & exit",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = autoSync,
-                        onCheckedChange = {
-                            autoSync = it
-                            settings.autoSyncOnLaunch = it
-                        }
-                    )
-                }
-                OutlinedTextField(
-                    value = cloudAccountId,
-                    onValueChange = {
-                        cloudAccountId = it
-                        settings.cloudAccountId = it
-                    },
-                    label = { Text("Steam Account ID") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        if (scanning || oauthBusy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-
-        if (statusMsg.isNotEmpty()) {
-            Text(statusMsg, style = MaterialTheme.typography.bodySmall)
-        }
-
-        if (showDetails && detectedGames.isNotEmpty()) {
-            Text(
-                "Games Found in Cloud (${detectedGames.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            detectedGames.forEach { game ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        AsyncImage(
-                            model = "https://shared.steamstatic.com/store_item_assets/steam/apps/${game.appId}/header.jpg",
-                            contentDescription = "AppID ${game.appId}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(84.dp)
-                                .height(40.dp)
-                                .clip(MaterialTheme.shapes.small)
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text("AppID ${game.appId}", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Account ${game.accountId}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = {
-                            scope.launch {
-                                val targetRoot = "${settings.downloadFolder}/CloudSaves/${game.appId}"
-                                val res = withContext(Dispatchers.IO) {
-                                    File(targetRoot).mkdirs()
-                                    cloudService.syncRemoteApp(
-                                        settings.cloudProvider,
-                                        game.accountId,
-                                        game.appId,
-                                        targetRoot
-                                    )
-                                }
-                                settings.upsertCachedCloudGame(settings.cloudProvider, game.accountId, game.appId)
-                                detectedGameCount = settings.getCachedCloudGames(settings.cloudProvider).size
-                                statusMsg = "Sync AppID ${game.appId}: $res"
-                            }
-                        }) {
-                            Icon(Icons.Default.CloudSync, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sync")
-                        }
-                    }
-                }
-            }
-        }
-
-        TextButton(onClick = { showAdvanced = !showAdvanced }) {
-            Text(if (showAdvanced) "Hide Advanced Manual Sync" else "Show Advanced Manual Sync")
-        }
-
-        if (showAdvanced) {
-            OutlinedTextField(
-                value = manualAppId,
-                onValueChange = { manualAppId = it },
-                label = { Text("AppID") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = manualCloudRoot,
-                onValueChange = { manualCloudRoot = it },
-                label = { Text("Cloud Root Path") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        statusMsg = cloudService.authStatus(settings.cloudProvider).toString(2)
-                    }
-                }) {
-                    Text("Auth Status")
-                }
-                Button(
-                    enabled = manualAppId.isNotBlank() && manualCloudRoot.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            statusMsg = cloudService.syncRemoteApp(
-                                settings.cloudProvider,
-                                settings.cloudAccountId,
-                                manualAppId,
-                                manualCloudRoot
-                            ).toString(2)
-                        }
-                    }
-                ) {
-                    Text("Sync Custom Path")
-                }
-            }
-        }
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MergedOptionsTab(
     settings: SettingsStore,
@@ -2264,6 +2040,8 @@ fun MergedOptionsTab(
     var showAddPlatformDialog by remember { mutableStateOf(false) }
     var addPlatformSelection by remember { mutableStateOf<TargetPlatform?>(null) }
     var addedPlatformIds by remember { mutableStateOf(settings.addedPlatformIds) }
+    var checkingPkg by remember { mutableStateOf<String?>(null) }
+    var platformCheckBanner by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     suspend fun runCrossAppSync() {
         val connectedTargets = installedApps.filter {
@@ -2419,30 +2197,61 @@ fun MergedOptionsTab(
                 val pkg = app.packageName ?: return@forEach
                 val isSelected = syncAllApps || pkg == targetStatus.packageName
                 val isConnected = app.mode == ConnectionMode.FULLY_CONNECTED
+                val isCheckingThis = checkingPkg == pkg
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isSelected && isConnected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
+                        containerColor = if (isSelected && isConnected) {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
                     ),
+                    border = if (isSelected) {
+                        androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isConnected) Color(0xFF4CAF50).copy(alpha = 0.55f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        )
+                    } else {
+                        androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("${app.appName} ($pkg)", fontWeight = FontWeight.SemiBold)
-                            Text(
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = app.appName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = pkg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            StatusPill(
                                 text = when {
-                                    syncAllApps && isConnected -> "Active (Synced v${app.bridgeVersion})"
-                                    isConnected -> "Connected v${app.bridgeVersion}"
+                                    syncAllApps && isConnected -> "Synced v${app.bridgeVersion}"
+                                    isConnected -> "Bridge v${app.bridgeVersion}"
                                     else -> "Fallback"
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isConnected) Color(0xFF81C784) else Color(0xFFFFB74D)
+                                accent = if (isConnected) Color(0xFF69F0AE) else Color(0xFFFFB74D)
                             )
                         }
-                        Text(app.detail, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = app.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         if (pkg == targetStatus.packageName && safValidation != null) {
                             Text(
                                 text = "SAF: ${safValidation.message}",
@@ -2450,7 +2259,11 @@ fun MergedOptionsTab(
                                 color = if (safValidation.isValid) Color(0xFF81C784) else Color(0xFFFFB74D)
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             OutlinedButton(
                                 enabled = !syncAllApps && pkg != targetStatus.packageName,
                                 onClick = { onSelectTarget(pkg) }
@@ -2465,12 +2278,51 @@ fun MergedOptionsTab(
                                     TextButton(onClick = onClearSaf) { Text("Clear SAF") }
                                 }
                             }
-                            OutlinedButton(onClick = onRefreshBridge) {
-                                Text("Check")
+                            OutlinedButton(
+                                enabled = checkingPkg == null,
+                                onClick = {
+                                    scope.launch {
+                                        checkingPkg = pkg
+                                        val result = withContext(Dispatchers.IO) {
+                                            val probed = TargetAppBridge.probeBannerHub(context, pkg, app.platform)
+                                            val luaCount = if (probed.mode == ConnectionMode.FULLY_CONNECTED) {
+                                                TargetAppBridge.listLuaApps(context, pkg)?.size
+                                            } else null
+                                            probed to luaCount
+                                        }
+                                        onRefreshBridge()
+                                        val (probed, luaCount) = result
+                                        platformCheckBanner = if (probed.mode == ConnectionMode.FULLY_CONNECTED) {
+                                            val countTxt = luaCount?.let { " • $it Lua game(s)" } ?: ""
+                                            "${probed.appName} ($pkg): Bridge v${probed.bridgeVersion} OK$countTxt" to false
+                                        } else {
+                                            "${probed.appName} ($pkg): Bridge not responding (Fallback mode)" to true
+                                        }
+                                        checkingPkg = null
+                                    }
+                                }
+                            ) {
+                                if (isCheckingThis) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Checking...")
+                                } else {
+                                    Text("Check")
+                                }
                             }
                         }
                     }
                 }
+            }
+            platformCheckBanner?.let { (msg, isErr) ->
+                StatusBanner(
+                    message = msg,
+                    isError = isErr,
+                    onDismiss = { platformCheckBanner = null }
+                )
             }
         }
 
@@ -2669,10 +2521,8 @@ fun MergedOptionsTab(
                                 "1. Install BannerHub 3.x APK (GameHub 5.3.5 base with bh_lua_bridge).\n" +
                                 "2. Optionally link BannerHub's MTDataFilesProvider SAF folder for manual fallback.\n" +
                                 "3. Tap Check Bridge to verify connection."
-                            TargetPlatform.BANNERHUB_V6 ->
-                                "1. Install BannerHub v6 APK (GameHub 6.3.1 base, banner.hub.v6 with bh_lua_bridge).\n" +
-                                "2. Push games from LuaTools, then open Explore → LuaTools inside BannerHub v6 to download.\n" +
-                                "3. Tap Check Bridge to verify connection."
+                            TargetPlatform.DROIDDECK ->
+                                "DroidDeck support is coming soon."
                             TargetPlatform.WINNATIVE ->
                                 "1. Install the modded GameNative APK (app.gamenative with LuaTools bridge).\n" +
                                 "2. Tap Check Bridge to detect app.gamenative.bh_lua_bridge.\n" +
@@ -2680,7 +2530,7 @@ fun MergedOptionsTab(
                             else -> "${plat.displayName} support is coming soon."
                         }
                         Text(instructions, style = MaterialTheme.typography.bodySmall)
-                        if (plat == TargetPlatform.BANNERHUB || plat == TargetPlatform.BANNERHUB_V6) {
+                        if (plat == TargetPlatform.BANNERHUB) {
                             OutlinedButton(onClick = {
                                 showAddPlatformDialog = false
                                 onGrantSaf()
@@ -2693,9 +2543,22 @@ fun MergedOptionsTab(
             },
             confirmButton = {
                 if (addPlatformSelection != null) {
+                    val plat = addPlatformSelection!!
                     Button(onClick = {
-                        onRefreshBridge()
-                        showAddPlatformDialog = false
+                        scope.launch {
+                            val probed = withContext(Dispatchers.IO) {
+                                TargetAppBridge.probeBannerHub(context, null, plat)
+                            }
+                            onRefreshBridge()
+                            platformCheckBanner = if (probed.mode == ConnectionMode.FULLY_CONNECTED) {
+                                "${probed.appName} (${probed.packageName}): Bridge v${probed.bridgeVersion} connected" to false
+                            } else if (probed.mode == ConnectionMode.MANUAL_FALLBACK) {
+                                "${probed.appName} (${probed.packageName}): Detected in Fallback mode" to true
+                            } else {
+                                "${plat.displayName}: Not detected on this device" to true
+                            }
+                            showAddPlatformDialog = false
+                        }
                     }) {
                         Text("Check Bridge")
                     }
